@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/app/auth"
 	"github.com/ollama/ollama/app/server"
 	"github.com/ollama/ollama/app/store"
 	"github.com/ollama/ollama/app/tools"
@@ -117,6 +119,7 @@ type Server struct {
 	IntegrationInstalled func(string) bool
 	IntegrationModels    http.Handler
 	ListCloudModels      func(context.Context) (*api.ListResponse, error)
+	accountMu            sync.Mutex
 }
 
 func (s *Server) log() *slog.Logger {
@@ -172,6 +175,8 @@ func (s *Server) ollamaProxy() http.Handler {
 					req.Host = target.Host
 					s.log().Debug("proxying request", "method", req.Method, "path", req.URL.Path, "target", target.Host)
 				}
+
+				newProxy.ModifyResponse = s.cacheAccountResponse
 
 				newProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 					s.log().Error("proxy error", "error", err, "path", r.URL.Path, "target", target.String())
@@ -295,6 +300,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/model/upstream", handle(s.modelUpstream))
 	mux.Handle("GET /api/v1/settings", handle(s.getSettings))
 	mux.Handle("POST /api/v1/settings", handle(s.settings))
+	mux.Handle("POST /api/v1/update/check", handle(s.requestUpdateCheck))
 	mux.Handle("GET /api/v1/cloud", handle(s.getCloudSetting))
 	mux.Handle("POST /api/v1/cloud", handle(s.cloudSetting))
 	mux.Handle("GET /api/v1/models/cloud", handle(s.getCloudModels))
@@ -313,8 +319,39 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/version", ollamaProxy)
 	mux.Handle("GET /api/status", ollamaProxy)
 	mux.Handle("HEAD /api/version", ollamaProxy)
-	mux.Handle("POST /api/me", ollamaProxy)
-	mux.Handle("POST /api/signout", ollamaProxy)
+	mux.Handle("POST /api/me", handle(func(w http.ResponseWriter, r *http.Request) error {
+		s.accountMu.Lock()
+		defer s.accountMu.Unlock()
+		query := r.URL.Query()
+		if query.Get("verify") != "1" {
+			user, err := s.Store.User()
+			if err != nil {
+				return err
+			}
+			if user == nil || strings.TrimSpace(user.Name) == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return nil
+			}
+		}
+		query.Del("verify")
+		r.URL.RawQuery = query.Encode()
+		ollamaProxy.ServeHTTP(w, r)
+		return nil
+	}))
+	mux.Handle("GET /api/v1/connect", handle(func(w http.ResponseWriter, r *http.Request) error {
+		connectURL, err := auth.BuildConnectURL(OllamaDotCom)
+		if err != nil {
+			return err
+		}
+		w.Header().Set("Content-Type", "application/json")
+		return json.NewEncoder(w).Encode(map[string]string{"signin_url": connectURL})
+	}))
+	mux.Handle("POST /api/signout", handle(func(w http.ResponseWriter, r *http.Request) error {
+		s.accountMu.Lock()
+		defer s.accountMu.Unlock()
+		ollamaProxy.ServeHTTP(w, r)
+		return nil
+	}))
 	mux.Handle("GET /api/experimental/model-recommendations", ollamaProxy)
 
 	// React app - catch all non-API routes and serve the React app
@@ -325,6 +362,24 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /", s.appHandler())
 
 	return mux
+}
+
+func (s *Server) requestUpdateCheck(w http.ResponseWriter, _ *http.Request) error {
+	if s.Updater == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return nil
+	}
+	settings, err := s.Store.Settings()
+	if err != nil {
+		return err
+	}
+	if !settings.AutoUpdateEnabled {
+		w.WriteHeader(http.StatusConflict)
+		return nil
+	}
+	s.Updater.TriggerImmediateCheck()
+	w.WriteHeader(http.StatusAccepted)
+	return nil
 }
 
 func (s *Server) getIntegrationStatuses(w http.ResponseWriter, _ *http.Request) error {
@@ -462,35 +517,41 @@ func (s *Server) doSelfSigned(ctx context.Context, method, path string) (*http.R
 	return s.httpClient().Do(req)
 }
 
-// UserData fetches user data from ollama.com API for the current ollama key
-func (s *Server) UserData(ctx context.Context) (*api.UserResponse, error) {
-	resp, err := s.doSelfSigned(ctx, http.MethodPost, "/api/me")
-	if err != nil {
-		return nil, fmt.Errorf("failed to call ollama.com/api/me: %w", err)
+// cacheAccountResponse remembers a verified account for later desktop sessions.
+func (s *Server) cacheAccountResponse(resp *http.Response) error {
+	switch resp.Request.URL.Path {
+	case "/api/signout":
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil
+		}
+	case "/api/me":
+		if resp.StatusCode == http.StatusOK {
+			body, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if err != nil {
+				return err
+			}
+			resp.Body = io.NopCloser(bytes.NewReader(body))
+			var user api.UserResponse
+			if err := json.Unmarshal(body, &user); err != nil {
+				return nil
+			}
+			if strings.TrimSpace(user.Name) != "" {
+				if err := s.Store.SetUser(store.User{Name: user.Name, Email: user.Email, Plan: user.Plan}); err != nil {
+					s.log().Warn("failed to cache user data", "error", err)
+				}
+				return nil
+			}
+		} else if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+			return nil
+		}
+	default:
+		return nil
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	if err := s.Store.ClearUser(); err != nil {
+		s.log().Warn("failed to clear cached user data", "error", err)
 	}
-
-	var user api.UserResponse
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		return nil, fmt.Errorf("failed to parse user response: %w", err)
-	}
-
-	user.AvatarURL = fmt.Sprintf("%s/%s", OllamaDotCom, user.AvatarURL)
-
-	storeUser := store.User{
-		Name:  user.Name,
-		Email: user.Email,
-		Plan:  user.Plan,
-	}
-	if err := s.Store.SetUser(storeUser); err != nil {
-		s.log().Warn("failed to cache user data", "error", err)
-	}
-
-	return &user, nil
+	return nil
 }
 
 // WaitForServer waits for the Ollama server to be ready
@@ -1593,14 +1654,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) error {
 			if s.Updater != nil {
 				s.Updater.CancelOngoingDownload()
 			}
-		} else {
-			// Auto-update re-enabled: show notification if update is already staged, or trigger immediate check
-			if (updater.IsUpdatePending() || updater.UpdateDownloaded) && s.UpdateAvailableFunc != nil {
-				s.UpdateAvailableFunc()
-			} else if s.Updater != nil {
-				// Trigger the background checker to run immediately
-				s.Updater.TriggerImmediateCheck()
-			}
+		} else if (updater.IsUpdatePending() || updater.UpdateDownloaded) && s.UpdateAvailableFunc != nil {
+			s.UpdateAvailableFunc()
 		}
 	}
 

@@ -2,7 +2,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import {
   fetchHealth,
   getChats,
-  getModelRecommendations,
   getModels,
 } from "@/api";
 
@@ -22,12 +21,6 @@ export function preloadChatData(queryClient: PrefetchClient) {
       queryKey: ["models", ""],
       queryFn: () => getModels(""),
       gcTime: 10 * 60 * 1000,
-    }),
-    queryClient.prefetchQuery({
-      queryKey: ["modelRecommendations"],
-      queryFn: getModelRecommendations,
-      staleTime: 5 * 60 * 1000,
-      gcTime: 30 * 60 * 1000,
     }),
   ]);
 }

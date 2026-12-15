@@ -44,17 +44,15 @@ in separate maps, so a local "qwen3.5" and an explicit "qwen3.5:cloud" cannot
 collide. The cloud suffix is request routing intent; api.ShowResponse does not
 carry a model-name field to reconstruct on the way out.
 
-The cache is process-local. Cloud startup hydration runs asynchronously from
-cloud tags, while local show responses are populated on demand. No show
+The cache is process-local and populated on demand. No show
 responses are written to or read from ~/.ollama/cache/show. That keeps cache
 lifetime tied to the server process and avoids snapshot freshness and
 invalidation cases for this iteration.
 */
 
 const (
-	modelShowCloudFetchTimeout         = 3 * time.Second
-	modelShowCloudReadRefreshCooldown  = 5 * time.Second
-	modelShowCloudHydrationConcurrency = 4
+	modelShowCloudFetchTimeout        = 3 * time.Second
+	modelShowCloudReadRefreshCooldown = 5 * time.Second
 )
 
 var errModelShowNoCloud = errors.New("cloud disabled")
@@ -72,7 +70,6 @@ type modelShowCache struct {
 	cloudRefreshing           map[modelShowCloudKey]bool
 	cloudNextReadRefreshAfter map[modelShowCloudKey]time.Time
 
-	once         sync.Once
 	client       *http.Client
 	getModelInfo func(api.ShowRequest) (*api.ShowResponse, error)
 }
@@ -122,33 +119,6 @@ func modelShowCacheable(req api.ShowRequest) bool {
 	return req.System == "" && len(req.Options) == 0
 }
 
-// Start kicks off non-blocking startup hydration for cloud entries. Local show
-// responses stay lazy because even non-verbose show must load GGUF metadata that
-// is expensive for large model stores.
-func (c *modelShowCache) Start(ctx context.Context) {
-	c.once.Do(func() {
-		slog.Debug("starting model show cache")
-		go c.runStartup(ctx)
-	})
-}
-
-// runStartup hydrates the cloud cache. It is only called in a goroutine from
-// Start, so cloud requests cannot delay the listener from accepting traffic.
-func (c *modelShowCache) runStartup(ctx context.Context) {
-	if err := c.hydrateCloud(ctx); err != nil {
-		switch {
-		case errors.Is(err, context.Canceled):
-		case errors.Is(err, errModelShowNoCloud):
-			slog.Debug("skipping model show cloud cache hydration because cloud is disabled")
-		default:
-			slog.Warn("model show cloud cache hydration failed", "error", err)
-		}
-	}
-}
-
-// GetLocal returns a cached local show response when the manifest and configured
-// server context match. On a miss, it loads the model metadata, stores non-remote
-// local responses, and returns a clone to the caller.
 func (c *modelShowCache) GetLocal(req api.ShowRequest) (*api.ShowResponse, error) {
 	key, digest, err := modelShowLocalKeyForRequest(req)
 	if err != nil {
@@ -297,95 +267,6 @@ func (c *modelShowCache) refreshCloud(ctx context.Context, key modelShowCloudKey
 
 	c.setCloud(key, resp)
 	return nil
-}
-
-// hydrateCloud refreshes cloud show entries by listing cloud tags and fetching
-// /api/show for each returned model with bounded concurrency. Per-model show
-// failures are logged and skipped so one bad cloud entry does not prevent the
-// rest of the cache from warming.
-func (c *modelShowCache) hydrateCloud(ctx context.Context) error {
-	if disabled, _ := internalcloud.Status(); disabled {
-		return errModelShowNoCloud
-	}
-
-	models, err := c.fetchCloudTags(ctx)
-	if err != nil {
-		return err
-	}
-
-	jobs := make(chan string)
-	var wg sync.WaitGroup
-
-	worker := func() {
-		defer wg.Done()
-		for modelName := range jobs {
-			if ctx.Err() != nil {
-				continue
-			}
-
-			key := modelShowCloudKeyForModel(modelName, false)
-			resp, err := c.fetchCloudShow(ctx, key.Model, key.Verbose)
-			if err != nil {
-				slog.Warn("failed to hydrate cloud model show cache", "model", key.Model, "error", err)
-				continue
-			}
-
-			c.setCloud(key, resp)
-		}
-	}
-
-	workers := min(modelShowCloudHydrationConcurrency, max(1, len(models)))
-	for range workers {
-		wg.Add(1)
-		go worker()
-	}
-
-sendLoop:
-	for _, modelName := range models {
-		select {
-		case <-ctx.Done():
-			break sendLoop
-		case jobs <- modelName:
-		}
-	}
-	close(jobs)
-	wg.Wait()
-
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-// fetchCloudTags returns de-duplicated cloud model names normalized to their
-// show-cache key form. It accepts either ListModelResponse.Model or the legacy
-// Name field because /api/tags responses may contain both.
-func (c *modelShowCache) fetchCloudTags(ctx context.Context) ([]string, error) {
-	var payload api.ListResponse
-	if err := c.doCloudJSON(ctx, http.MethodGet, "/api/tags", nil, &payload); err != nil {
-		return nil, err
-	}
-
-	seen := make(map[string]struct{}, len(payload.Models))
-	models := make([]string, 0, len(payload.Models))
-	for _, item := range payload.Models {
-		name := strings.TrimSpace(item.Model)
-		if name == "" {
-			name = strings.TrimSpace(item.Name)
-		}
-		name = modelShowNormalizeCloudModel(name)
-		if name == "" {
-			continue
-		}
-		if _, ok := seen[name]; ok {
-			continue
-		}
-		seen[name] = struct{}{}
-		models = append(models, name)
-	}
-
-	return models, nil
 }
 
 func (c *modelShowCache) fetchCloudShow(ctx context.Context, modelName string, verbose bool) (*api.ShowResponse, error) {

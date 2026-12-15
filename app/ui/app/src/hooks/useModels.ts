@@ -5,19 +5,19 @@ import { useMemo } from "react";
 import { useCloudStatus } from "./useCloudStatus";
 import { useFeaturedModels } from "./useFeaturedModels";
 
-export function useModels(searchQuery = "") {
+export function useModels(searchQuery = "", discover = false) {
   const { cloudDisabled } = useCloudStatus();
   const { data: recommendations, isLoading: recommendationsLoading } =
-    useFeaturedModels();
+    useFeaturedModels(discover);
   const localQuery = useQuery<Model[], Error>({
     queryKey: ["models", searchQuery],
     queryFn: () => getModels(searchQuery),
+    enabled: !searchQuery || discover,
     gcTime: 10 * 60 * 1000,
-    retry: 10,
+    retry: searchQuery ? false : 10,
     retryDelay: (attemptIndex) => Math.min(100 * 2 ** attemptIndex, 5000),
-    refetchOnWindowFocus: true,
-    refetchInterval: 30 * 1000,
-    refetchIntervalInBackground: true,
+    refetchOnWindowFocus: !searchQuery,
+    refetchOnReconnect: !searchQuery,
   });
 
   const allModels = useMemo(() => {

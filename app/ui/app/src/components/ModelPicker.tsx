@@ -33,6 +33,7 @@ export const ModelPicker = forwardRef<
   const { selectedModel, setSettings, models, loading } = useSelectedModel(
     chatId,
     searchQuery,
+    isOpen,
   );
   const { cloudDisabled } = useCloudStatus();
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -112,10 +113,10 @@ export const ModelPicker = forwardRef<
   }, [searchQuery]);
 
   useEffect(() => {
-    if (selectedModel && !loading) {
+    if (isOpen && selectedModel && !loading) {
       checkModelStaleness(selectedModel);
     }
-  }, [selectedModel?.model, loading]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isOpen, selectedModel?.model, loading]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {

@@ -11,14 +11,13 @@ describe("preloadChatData", () => {
       "prefetchQuery"
     >);
 
-    expect(prefetchQuery).toHaveBeenCalledTimes(4);
+    expect(prefetchQuery).toHaveBeenCalledTimes(3);
     expect(
       prefetchQuery.mock.calls.map(([options]) => options.queryKey),
     ).toEqual([
       ["chats"],
       ["health"],
       ["models", ""],
-      ["modelRecommendations"],
     ]);
     for (const [options] of prefetchQuery.mock.calls) {
       expect(options).not.toHaveProperty("refetchInterval");

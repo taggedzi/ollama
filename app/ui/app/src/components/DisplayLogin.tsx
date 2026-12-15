@@ -23,7 +23,9 @@ export const DisplayLogin = ({
     const handleFocus = () => {
       if (isAwaitingAuth) {
         setIsAwaitingAuth(false);
-        refetchUser();
+        void refetchUser().catch((error) => {
+          console.error("Failed to check sign-in status:", error);
+        });
       }
     };
 

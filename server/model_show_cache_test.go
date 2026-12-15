@@ -2,15 +2,11 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -154,25 +150,6 @@ func TestModelShowCacheLocalKeyUsesRunnerSelectionAndParentDigest(t *testing.T) 
 	}
 	if digest == parent.SelectedDigest() {
 		t.Fatalf("digest = selected child digest %q; want parent digest so available-runners changes invalidate the cache", digest)
-	}
-}
-
-func TestModelShowCacheStartupSkipsLocalHydration(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	setTestHome(t, t.TempDir())
-	t.Setenv("OLLAMA_NO_CLOUD", "1")
-	createShowCacheModel(t, "show-cache-startup", map[string]any{"test.context_length": uint32(1024)})
-
-	cache := newModelShowCache()
-	cache.getModelInfo = func(req api.ShowRequest) (*api.ShowResponse, error) {
-		t.Fatalf("startup should not hydrate local show cache, got request: %+v", req)
-		return nil, nil
-	}
-
-	cache.runStartup(context.Background())
-
-	if len(cache.local) != 0 {
-		t.Fatalf("local cache entries = %d, want 0", len(cache.local))
 	}
 }
 
@@ -362,72 +339,6 @@ func TestModelShowCacheCloudColdMissFallsBackToProxy(t *testing.T) {
 	}
 }
 
-func TestModelShowCacheCloudHydrationUsesTagsAndShow(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	setTestHome(t, t.TempDir())
-
-	var mu sync.Mutex
-	var showModels []string
-	var tagsCalled bool
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/tags":
-			if r.Method != http.MethodGet {
-				t.Fatalf("tags method = %s, want GET", r.Method)
-			}
-			mu.Lock()
-			tagsCalled = true
-			mu.Unlock()
-			_, _ = w.Write([]byte(`{"models":[{"name":"alpha:cloud"},{"model":"beta"}]}`))
-		case "/api/show":
-			var req api.ShowRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("decode show request failed: %v", err)
-			}
-			mu.Lock()
-			showModels = append(showModels, req.Model)
-			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(api.ShowResponse{
-				Details:   api.ModelDetails{Format: req.Model},
-				ModelInfo: map[string]any{"model": req.Model},
-			})
-		default:
-			t.Fatalf("unexpected upstream path %q", r.URL.Path)
-		}
-	}))
-	defer upstream.Close()
-	withCloudProxyBaseURL(t, upstream.URL)
-
-	cache := newModelShowCache()
-	cache.client = upstream.Client()
-	if err := cache.hydrateCloud(context.Background()); err != nil {
-		t.Fatalf("hydrateCloud failed: %v", err)
-	}
-
-	mu.Lock()
-	gotTagsCalled := tagsCalled
-	gotShowModels := slices.Clone(showModels)
-	mu.Unlock()
-	slices.Sort(gotShowModels)
-
-	if !gotTagsCalled {
-		t.Fatal("expected /api/tags to be called")
-	}
-	if !slices.Equal(gotShowModels, []string{"alpha", "beta"}) {
-		t.Fatalf("show models = %v, want [alpha beta]", gotShowModels)
-	}
-	for _, modelName := range gotShowModels {
-		resp, ok := cache.getCloud(modelShowCloudKeyForModel(modelName, false))
-		if !ok {
-			t.Fatalf("missing cached cloud show response for %s", modelName)
-		}
-		if resp.Details.Format != modelName {
-			t.Fatalf("cached format for %s = %q", modelName, resp.Details.Format)
-		}
-	}
-}
-
 func TestModelShowCacheCloudKeyNormalizesSourceTags(t *testing.T) {
 	tests := map[string]string{
 		" kimi-k2.5:cloud ": "kimi-k2.5",
@@ -455,10 +366,6 @@ func TestModelShowCacheCloudDisabledDoesNotServeStale(t *testing.T) {
 		Details:   api.ModelDetails{Format: "cached"},
 		ModelInfo: map[string]any{},
 	})
-
-	if err := cache.hydrateCloud(context.Background()); !errors.Is(err, errModelShowNoCloud) {
-		t.Fatalf("hydrateCloud error = %v, want %v", err, errModelShowNoCloud)
-	}
 
 	s := Server{modelCaches: &modelCaches{show: cache}}
 	w := createRequest(t, s.ShowHandler, api.ShowRequest{Model: "kimi-k2.5:cloud"})

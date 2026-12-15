@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,9 +32,8 @@ import (
 )
 
 var (
-	wv           = &Webview{}
-	uiServerPort int
-	appStore     *store.Store
+	wv       = &Webview{}
+	appStore *store.Store
 )
 
 var debug = strings.EqualFold(os.Getenv("OLLAMA_DEBUG"), "true") || os.Getenv("OLLAMA_DEBUG") == "1"
@@ -199,7 +197,6 @@ func main() {
 	token := uuid.NewString()
 	wv.port = port
 	wv.token = token
-	uiServerPort = port
 
 	st := &store.Store{}
 	if devMode {
@@ -281,6 +278,8 @@ func main() {
 		Handler: uiServer.Handler(),
 	}
 
+	upd.StartBackgroundUpdaterChecker(ctx, UpdateAvailable)
+
 	// Start the UI server
 	slog.Info("starting ui server", "port", port)
 	go func() {
@@ -291,8 +290,6 @@ func main() {
 		}
 		slog.Debug("background desktop server done")
 	}()
-
-	upd.StartBackgroundUpdaterChecker(ctx, UpdateAvailable)
 
 	// Check for pending updates on startup (show tray notification if update is ready)
 	if updater.IsUpdatePending() {
@@ -335,17 +332,6 @@ func main() {
 	} else if urlSchemeRequest == "" {
 		slog.Debug("no URL scheme request to handle")
 	}
-
-	go func() {
-		slog.Debug("waiting for ollama server to be ready")
-		if err := ui.WaitForServer(ctx, 10*time.Second); err != nil {
-			slog.Warn("ollama server not ready, continuing anyway", "error", err)
-		}
-
-		if _, err := uiServer.UserData(ctx); err != nil {
-			slog.Warn("failed to load user data", "error", err)
-		}
-	}()
 
 	settings, settingsErr := st.Settings()
 	showOnboarding := shouldShowOnboarding(settings, settingsErr)
@@ -426,51 +412,16 @@ func startHiddenTasks() {
 	}
 }
 
-func checkUserLoggedIn(uiServerPort int) bool {
-	if uiServerPort == 0 {
-		slog.Debug("UI server not ready yet, skipping auth check")
-		return false
-	}
-
-	resp, err := http.Post(fmt.Sprintf("http://127.0.0.1:%d/api/me", uiServerPort), "application/json", nil)
-	if err != nil {
-		slog.Debug("failed to call local auth endpoint", "error", err)
-		return false
-	}
-	defer resp.Body.Close()
-
-	// Check if the response is successful
-	if resp.StatusCode != http.StatusOK {
-		slog.Debug("auth endpoint returned non-OK status", "status", resp.StatusCode)
-		return false
-	}
-
-	var user struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&user); err != nil {
-		slog.Debug("failed to parse user response", "error", err)
-		return false
-	}
-
-	// Verify we have a valid user with an ID and name
-	if user.ID == "" || user.Name == "" {
-		slog.Debug("user response missing required fields", "id", user.ID, "name", user.Name)
-		return false
-	}
-
-	slog.Debug("user is logged in", "user_id", user.ID, "user_name", user.Name)
-	return true
-}
-
-// handleConnectURLScheme fetches the connect URL and opens it in the browser
+// handleConnectURLScheme opens the account connection flow in the browser.
 func handleConnectURLScheme() {
-	if checkUserLoggedIn(uiServerPort) {
-		slog.Info("user is already logged in, opening app instead")
-		openUI("/")
-		return
+	if appStore != nil {
+		user, err := appStore.User()
+		if err != nil {
+			slog.Warn("failed to load cached account", "error", err)
+		} else if user != nil && strings.TrimSpace(user.Name) != "" {
+			openUI("/")
+			return
+		}
 	}
 
 	connectURL, err := auth.BuildConnectURL("https://ollama.com")

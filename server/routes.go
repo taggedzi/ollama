@@ -2498,11 +2498,12 @@ func (s *Server) ModelRecommendationsExperimentalHandler(c *gin.Context) {
 	recs := defaultModelRecommendations
 	source := "default"
 	if s.modelCaches != nil && s.modelCaches.recommendations != nil {
-		ctx := context.Background()
-		if c.Request != nil {
-			ctx = c.Request.Context()
+		cache := s.modelCaches.recommendations
+		if c.Query("refresh") == "0" {
+			recs = cache.Get()
+		} else {
+			recs = cache.GetSWR(c.Request.Context())
 		}
-		recs = s.modelCaches.recommendations.GetSWR(ctx)
 		source = "cache"
 	}
 
@@ -2572,7 +2573,6 @@ func Serve(ln net.Listener) error {
 	schedCtx, schedDone := context.WithCancel(ctx)
 	sched := InitScheduler(schedCtx)
 	s.sched = sched
-	s.modelCaches.Start(ctx)
 
 	slog.Info(fmt.Sprintf("Listening on %s (version %s)", ln.Addr(), version.Version))
 	srvr := &http.Server{

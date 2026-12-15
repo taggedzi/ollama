@@ -34,6 +34,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import {
   getSettings,
+  requestUpdateCheck,
   type CloudStatusSource,
   type CloudStatusResponse,
   updateCloudSetting,
@@ -158,9 +159,9 @@ export default function Settings() {
     isLoading,
     disconnectUser,
   } = useUser();
+  const updateCheck = useMutation({ mutationFn: requestUpdateCheck });
   const [isAwaitingConnection, setIsAwaitingConnection] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [pollingInterval, setPollingInterval] = useState<number | null>(null);
   const {
     cloudDisabled,
     cloudStatus,
@@ -270,13 +271,8 @@ export default function Settings() {
 
   useEffect(() => {
     const handleFocus = () => {
-      if (isAwaitingConnection && pollingInterval) {
-        // Stop polling when window gets focus
-        clearInterval(pollingInterval);
-        setPollingInterval(null);
-        // Reset awaiting connection state
+      if (isAwaitingConnection) {
         setIsAwaitingConnection(false);
-        // Make one last refresh request
         refreshUser();
       }
     };
@@ -286,28 +282,15 @@ export default function Settings() {
     return () => {
       window.removeEventListener("focus", handleFocus);
     };
-  }, [isAwaitingConnection, refreshUser, pollingInterval]);
+  }, [isAwaitingConnection, refreshUser]);
 
   // Check if user is authenticated after refresh
   useEffect(() => {
     if (isAwaitingConnection && isAuthenticated) {
       setIsAwaitingConnection(false);
       setConnectionError(null);
-      if (pollingInterval) {
-        clearInterval(pollingInterval);
-        setPollingInterval(null);
-      }
     }
-  }, [isAuthenticated, isAwaitingConnection, pollingInterval]);
-
-  // Cleanup interval on unmount
-  useEffect(() => {
-    return () => {
-      if (pollingInterval) {
-        clearInterval(pollingInterval);
-      }
-    };
-  }, [pollingInterval]);
+  }, [isAuthenticated, isAwaitingConnection]);
 
   const handleChange = useCallback(
     (field: keyof SettingsType, value: boolean | string | number) => {
@@ -397,11 +380,6 @@ export default function Settings() {
         if (connectUrl) {
           window.open(connectUrl, "_blank");
           setIsAwaitingConnection(true);
-          // Start polling every 5 seconds
-          const interval = setInterval(() => {
-            refreshUser();
-          }, 5000);
-          setPollingInterval(interval);
         } else {
           setConnectionError("Failed to get connect URL");
         }
@@ -595,7 +573,7 @@ export default function Settings() {
                       <Label>Auto-download updates</Label>
                       <Description>
                         {settings.AutoUpdateEnabled
-                          ? "Automatically download updates when available."
+                          ? "Download updates after a requested check."
                           : "Updates will not be downloaded automatically."}
                       </Description>
                     </div>
@@ -609,6 +587,23 @@ export default function Settings() {
                     />
                   </div>
                 </div>
+                {settings.AutoUpdateEnabled && (
+                  <div className="mt-2">
+                    <Button
+                      outline
+                      disabled={updateCheck.isPending}
+                      onClick={() => updateCheck.mutate()}
+                    >
+                      Check for updates
+                    </Button>
+                    {updateCheck.isSuccess && (
+                      <Text role="status">Update check requested.</Text>
+                    )}
+                    {updateCheck.isError && (
+                      <Text role="alert">Could not request an update check.</Text>
+                    )}
+                  </div>
+                )}
               </Field>
 
               {/* Expose Ollama */}

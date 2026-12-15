@@ -34,7 +34,13 @@ export default function Chat({ chatId }: { chatId: string }) {
   const chatQuery = useChat(chatId === "new" ? "" : chatId);
   const chatErrorQuery = useChatError(chatId === "new" ? "" : chatId);
   const { selectedModel } = useSelectedModel(chatId);
-  const hasVisionCapability = useHasVisionCapability(selectedModel?.model);
+  const [requestedCapabilities, setRequestedCapabilities] = useState<string>();
+  const hasVisionCapability = useHasVisionCapability(
+    selectedModel?.model,
+    !selectedModel?.isCloud() || requestedCapabilities === selectedModel.model,
+  );
+  const requestModelCapabilities = () =>
+    setRequestedCapabilities(selectedModel?.model);
   const shouldShowStaleDisplay = useShouldShowStaleDisplay(selectedModel);
   const dismissStaleModel = useDismissStaleModel();
   const { isHealthy } = useHealth();
@@ -195,6 +201,7 @@ export default function Chat({ chatId }: { chatId: string }) {
   return chatId === "new" || chatQuery ? (
     <FileUpload
       onFilesAdded={handleFilesProcessed}
+      onInteraction={requestModelCapabilities}
       selectedModel={selectedModel}
       hasVisionCapability={hasVisionCapability}
     >

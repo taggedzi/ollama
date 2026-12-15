@@ -23,6 +23,50 @@ import (
 	"github.com/ollama/ollama/cmd/launch"
 )
 
+func TestDesktopAccountChecksRequireAccountOrExplicitVerification(t *testing.T) {
+	var checks atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/version":
+			fmt.Fprint(w, `{"version":"test"}`)
+		case "/api/me":
+			checks.Add(1)
+			fmt.Fprint(w, `{"name":"test-user","plan":"free"}`)
+		case "/api/signout":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	t.Setenv("OLLAMA_HOST", upstream.URL)
+	st := &store.Store{DBPath: filepath.Join(t.TempDir(), "app.db")}
+	defer st.Close()
+	handler := (&Server{Store: st, Token: "test-token"}).Handler()
+
+	for _, step := range []struct {
+		path   string
+		status int
+		checks int32
+	}{
+		{"/api/me", http.StatusUnauthorized, 0},
+		{"/api/me?verify=1", http.StatusOK, 1},
+		{"/api/me", http.StatusOK, 2},
+		{"/api/signout", http.StatusNoContent, 2},
+		{"/api/me", http.StatusUnauthorized, 2},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, step.path, nil)
+		req.AddCookie(&http.Cookie{Name: "token", Value: "test-token"})
+		handler.ServeHTTP(rec, req)
+		if rec.Code != step.status || checks.Load() != step.checks {
+			t.Fatalf("%s: status = %d, checks = %d, want %d and %d", step.path, rec.Code, checks.Load(), step.status, step.checks)
+		}
+	}
+}
+
 func TestHandlePostApiSettings(t *testing.T) {
 	tests := []struct {
 		name      string

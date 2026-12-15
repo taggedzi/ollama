@@ -446,6 +446,33 @@ func TestModelRecommendationsRouteRegistration(t *testing.T) {
 	waitForCacheIdle(t, cache)
 }
 
+func TestModelRecommendationsCachedReadSkipsRemoteRefresh(t *testing.T) {
+	setupModelRecommendationsTestEnv(t, "")
+	cache := newModelRecommendationsCache()
+	cache.set([]api.ModelRecommendation{{Model: "cached-model"}})
+	requested := make(chan struct{}, 1)
+	cache.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requested <- struct{}{}
+		return jsonHTTPResponse(http.StatusOK, `{"recommendations":[]}`), nil
+	})}
+	s := &Server{modelCaches: &modelCaches{recommendations: cache}}
+
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/experimental/model-recommendations?refresh=0", nil)
+	s.ModelRecommendationsExperimentalHandler(ctx)
+
+	if got := decodeRecommendationNames(t, w); !slices.Equal(got, []string{"cached-model"}) {
+		t.Fatalf("models = %v, want cached model", got)
+	}
+	waitForCacheIdle(t, cache)
+	select {
+	case <-requested:
+		t.Fatal("cache-only request contacted upstream")
+	default:
+	}
+}
+
 func TestModelRecommendationsGetSWRTriggersRefreshOnRead(t *testing.T) {
 	setupModelRecommendationsTestEnv(t, "")
 

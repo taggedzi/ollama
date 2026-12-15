@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,15 +22,8 @@ import (
 const modelRecommendationsURL = "https://ollama.com/api/experimental/model-recommendations"
 
 var (
-	modelRecommendationsRefreshInterval     = 4 * time.Hour
 	modelRecommendationsFetchTimeout        = 3 * time.Second
 	modelRecommendationsReadRefreshCooldown = 5 * time.Second
-	modelRecommendationsBackoffSteps        = []time.Duration{
-		5 * time.Minute,
-		15 * time.Minute,
-		time.Hour,
-		4 * time.Hour,
-	}
 
 	errModelRecommendationsNoCloud = errors.New("cloud disabled")
 )
@@ -41,7 +33,6 @@ type modelRecommendationsCache struct {
 	recommendations      []api.ModelRecommendation
 	refreshing           bool
 	nextReadRefreshAfter time.Time
-	once                 sync.Once
 	client               *http.Client
 }
 
@@ -50,17 +41,6 @@ func newModelRecommendationsCache() *modelRecommendationsCache {
 		recommendations: cloneModelRecommendations(defaultModelRecommendations),
 		client:          http.DefaultClient,
 	}
-}
-
-func (c *modelRecommendationsCache) Start(ctx context.Context) {
-	c.once.Do(func() {
-		slog.Debug("starting model recommendations cache",
-			"default_recommendations", len(defaultModelRecommendations),
-			"refresh_interval", modelRecommendationsRefreshInterval.String(),
-			"fetch_timeout", modelRecommendationsFetchTimeout.String(),
-		)
-		go c.run(ctx)
-	})
 }
 
 func (c *modelRecommendationsCache) Get() []api.ModelRecommendation {
@@ -81,16 +61,6 @@ func (c *modelRecommendationsCache) set(recs []api.ModelRecommendation) {
 	c.mu.Unlock()
 }
 
-func (c *modelRecommendationsCache) beginRefresh() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.refreshing {
-		return false
-	}
-	c.refreshing = true
-	return true
-}
-
 func (c *modelRecommendationsCache) beginReadRefresh() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -103,25 +73,11 @@ func (c *modelRecommendationsCache) beginReadRefresh() bool {
 	return true
 }
 
-func (c *modelRecommendationsCache) endRefresh() {
-	c.mu.Lock()
-	c.refreshing = false
-	c.mu.Unlock()
-}
-
 func (c *modelRecommendationsCache) endReadRefresh() {
 	c.mu.Lock()
 	c.refreshing = false
 	c.nextReadRefreshAfter = time.Now().Add(modelRecommendationsReadRefreshCooldown)
 	c.mu.Unlock()
-}
-
-func (c *modelRecommendationsCache) refreshIfIdle(ctx context.Context) (bool, error) {
-	if !c.beginRefresh() {
-		return false, nil
-	}
-	defer c.endRefresh()
-	return true, c.refresh(ctx)
 }
 
 func (c *modelRecommendationsCache) triggerRefreshOnRead(ctx context.Context) {
@@ -146,43 +102,6 @@ func (c *modelRecommendationsCache) triggerRefreshOnRead(ctx context.Context) {
 			}
 		}
 	}()
-}
-
-func (c *modelRecommendationsCache) run(ctx context.Context) {
-	c.loadSnapshot()
-
-	failures := 0
-	for {
-		started, err := c.refreshIfIdle(ctx)
-		switch {
-		case !started:
-			failures = 0
-			slog.Debug("skipping timer model recommendations refresh because refresh is already running")
-		case err == nil:
-			failures = 0
-		case errors.Is(err, errModelRecommendationsNoCloud):
-			failures = 0
-			slog.Debug("skipping model recommendations refresh because cloud is disabled")
-		default:
-			failures++
-			slog.Warn("model recommendations refresh failed", "error", err)
-		}
-
-		var wait time.Duration
-		if failures == 0 {
-			wait = withJitter(modelRecommendationsRefreshInterval)
-		} else {
-			wait = withJitter(modelRecommendationsBackoffSteps[min(failures-1, len(modelRecommendationsBackoffSteps)-1)])
-		}
-		slog.Info("model recommendations cache sleep scheduled", "wait", wait.String(), "consecutive_failures", failures)
-
-		select {
-		case <-ctx.Done():
-			slog.Debug("stopping model recommendations cache")
-			return
-		case <-time.After(wait):
-		}
-	}
 }
 
 func (c *modelRecommendationsCache) refresh(ctx context.Context) error {
@@ -350,15 +269,6 @@ func validateModelRecommendations(recs []api.ModelRecommendation) ([]api.ModelRe
 
 func isCloudRecommendation(modelName string) bool {
 	return strings.HasSuffix(modelName, ":cloud") || strings.HasSuffix(modelName, "-cloud")
-}
-
-func withJitter(d time.Duration) time.Duration {
-	if d <= 0 {
-		return d
-	}
-	// jitter in range [0.8x, 1.2x]
-	factor := 0.8 + rand.Float64()*0.4
-	return time.Duration(float64(d) * factor)
 }
 
 func cloneModelRecommendations(in []api.ModelRecommendation) []api.ModelRecommendation {

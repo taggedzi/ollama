@@ -19,9 +19,13 @@ export function recommendDefaultModel(totalVRAM: number): string {
   return "gpt-oss:20b";
 }
 
-export function useSelectedModel(currentChatId?: string, searchQuery?: string) {
+export function useSelectedModel(
+  currentChatId?: string,
+  searchQuery?: string,
+  discover = false,
+) {
   const { settings, setSettings } = useSettings();
-  const { data: models = [], isLoading } = useModels(searchQuery || "");
+  const { data: models = [], isLoading } = useModels(searchQuery || "", discover);
   const { cloudDisabled } = useCloudStatus();
   const { data: chatData, isLoading: isChatLoading } = useChat(
     currentChatId && currentChatId !== "new" ? currentChatId : "",

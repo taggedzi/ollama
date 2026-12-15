@@ -30,10 +30,8 @@ import (
 )
 
 var (
-	UpdateCheckURLBase      = "https://ollama.com/api/update"
-	UpdateDownloaded        = false
-	UpdateCheckInterval     = 60 * 60 * time.Second
-	UpdateCheckInitialDelay = 3 * time.Second // 30 * time.Second
+	UpdateCheckURLBase = "https://ollama.com/api/update"
+	UpdateDownloaded   = false
 
 	UpdateStageDir    string
 	UpgradeLogFile    string
@@ -152,26 +150,6 @@ func (u *Updater) DownloadNewRelease(ctx context.Context, updateResp UpdateRespo
 	if err != nil {
 		return err
 	}
-
-	// In case of slow downloads, continue the update check in the background.
-	// Drain the goroutine before returning: it reads package-level knobs
-	// (e.g. UpdateCheckInterval), which callers may mutate once we return.
-	bgctx, bgcancel := context.WithCancel(downloadCtx)
-	var bgwg sync.WaitGroup
-	bgwg.Go(func() {
-		for {
-			select {
-			case <-bgctx.Done():
-				return
-			case <-time.After(UpdateCheckInterval):
-				u.checkForUpdate(bgctx)
-			}
-		}
-	})
-	defer func() {
-		bgcancel()
-		bgwg.Wait()
-	}()
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -358,40 +336,18 @@ func (u *Updater) StartBackgroundUpdaterChecker(ctx context.Context, cb func(str
 
 func (u *Updater) startBackgroundUpdaterChecker(ctx context.Context, cb func(string) error) <-chan struct{} {
 	u.checkNow = make(chan struct{}, 1)
-	u.checkNow <- struct{}{} // Trigger first check after initial delay
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// Don't blast an update message immediately after startup
-		initialDelay := time.NewTimer(UpdateCheckInitialDelay)
-		defer initialDelay.Stop()
-		select {
-		case <-ctx.Done():
-			return
-		case <-initialDelay.C:
-		}
-		slog.Info("beginning update checker", "interval", UpdateCheckInterval)
-		ticker := time.NewTicker(UpdateCheckInterval)
-		defer ticker.Stop()
-
 		for {
 			select {
 			case <-ctx.Done():
 				slog.Debug("stopping background update checker")
 				return
 			case <-u.checkNow:
-				// Immediate check triggered
-			case <-ticker.C:
-				// Regular interval check
 			}
 
-			// Always check for updates
-			available, resp := u.checkForUpdate(ctx)
-			if !available {
-				continue
-			}
-
-			// Update is available - check if auto-update is enabled for downloading
+			// The settings toggle may have changed while this request was queued.
 			settings, err := u.Store.Settings()
 			if err != nil {
 				slog.Error("failed to load settings", "error", err)
@@ -399,12 +355,13 @@ func (u *Updater) startBackgroundUpdaterChecker(ctx context.Context, cb func(str
 			}
 
 			if !settings.AutoUpdateEnabled {
-				// Auto-update disabled - don't download, just log
-				slog.Debug("update available but auto-update disabled", "version", resp.UpdateVersion)
 				continue
 			}
 
-			// Auto-update is enabled - download
+			available, resp := u.checkForUpdate(ctx)
+			if !available {
+				continue
+			}
 			err = u.DownloadNewRelease(ctx, resp)
 			if err != nil {
 				slog.Error("failed to download new release", "error", err)

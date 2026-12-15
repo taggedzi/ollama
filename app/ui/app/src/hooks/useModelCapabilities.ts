@@ -1,14 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { getModelCapabilities } from "@/api";
-import { ModelCapabilitiesResponse } from "@/gotypes";
 
-export function useModelCapabilities(modelName: string | undefined) {
-  return useQuery<ModelCapabilitiesResponse, Error>({
+export function modelCapabilitiesQuery(modelName: string | undefined) {
+  return queryOptions({
     queryKey: ["modelCapabilities", modelName],
     queryFn: () => {
       return getModelCapabilities(modelName!);
     },
-    enabled: !!modelName, // Only run query if modelName is provided
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     gcTime: 60 * 60 * 1000, // Keep in cache for 1 hour
     staleTime: 60 * 60 * 1000, // Consider data stale after 1 hour
     retry: 3,
@@ -16,12 +16,25 @@ export function useModelCapabilities(modelName: string | undefined) {
   });
 }
 
-export function useHasVisionCapability(modelName: string | undefined) {
-  const { data: capabilitiesResponse } = useModelCapabilities(modelName);
+function useModelCapabilities(modelName: string | undefined, enabled: boolean) {
+  return useQuery({
+    ...modelCapabilitiesQuery(modelName),
+    enabled: Boolean(modelName) && enabled,
+  });
+}
+
+export function useHasVisionCapability(
+  modelName: string | undefined,
+  enabled = true,
+) {
+  const { data: capabilitiesResponse } = useModelCapabilities(modelName, enabled);
   return capabilitiesResponse?.capabilities?.includes("vision") ?? false;
 }
 
-export function useHasToolsCapability(modelName: string | undefined) {
-  const { data: capabilitiesResponse } = useModelCapabilities(modelName);
+export function useHasToolsCapability(
+  modelName: string | undefined,
+  enabled = true,
+) {
+  const { data: capabilitiesResponse } = useModelCapabilities(modelName, enabled);
   return capabilitiesResponse?.capabilities?.includes("tools") ?? false;
 }

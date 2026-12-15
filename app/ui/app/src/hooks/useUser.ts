@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import {
   useQuery,
   useMutation,
@@ -8,11 +9,12 @@ import { fetchUser, fetchConnectUrl, disconnectUser } from "@/api";
 
 export const userQueryOptions = queryOptions({
   queryKey: ["user"],
-  queryFn: fetchUser,
+  queryFn: () => fetchUser(),
   staleTime: 5 * 60 * 1000,
   gcTime: 10 * 60 * 1000,
-  retry: 10,
-  retryDelay: (attemptIndex: number) => Math.min(500 * attemptIndex, 2000),
+  retry: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
 });
 
 export function useUser() {
@@ -22,7 +24,7 @@ export function useUser() {
 
   // Mutation to refresh user data
   const refreshUser = useMutation({
-    mutationFn: () => fetchUser(),
+    mutationFn: () => fetchUser(true),
     onSuccess: (data) => {
       queryClient.setQueryData(["user"], data);
     },
@@ -50,6 +52,9 @@ export function useUser() {
     },
   });
 
+  const { mutateAsync: verifyUser } = refreshUser;
+  const refetchUser = useCallback(async () => ({ data: await verifyUser() }), [verifyUser]);
+
   const isLoading = userQuery.isLoading || userQuery.isFetching;
   const isAuthenticated = Boolean(userQuery.data?.name);
 
@@ -61,7 +66,7 @@ export function useUser() {
     isAuthenticated,
     refreshUser: refreshUser.mutate,
     isRefreshing: refreshUser.isPending,
-    refetchUser: userQuery.refetch,
+    refetchUser,
     fetchConnectUrl: connectUrlQuery.refetch,
     connectUrl: connectUrlQuery.data,
     disconnectUser: disconnectMutation.mutateAsync,

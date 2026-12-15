@@ -6,10 +6,14 @@ import {
   type ReactNode,
 } from "react";
 import { DocumentPlusIcon } from "@heroicons/react/24/outline";
+import { useQueryClient } from "@tanstack/react-query";
+import { modelCapabilitiesQuery } from "@/hooks/useModelCapabilities";
+import { isImageFile } from "@/utils/imageUtils";
 import type { Model } from "@/gotypes";
 import { processFiles as processFilesUtil } from "@/utils/fileValidation";
 
 interface FileUploadProps {
+  onInteraction?: () => void;
   children: ReactNode;
   onFilesAdded: (
     files: Array<{ filename: string; data: Uint8Array; type?: string }>,
@@ -23,6 +27,7 @@ interface FileUploadProps {
 }
 
 export function FileUpload({
+  onInteraction,
   children,
   onFilesAdded,
   selectedModel,
@@ -31,6 +36,7 @@ export function FileUpload({
   maxFileSize = 10,
   allowedExtensions,
 }: FileUploadProps) {
+  const queryClient = useQueryClient();
   const [isDragging, setIsDragging] = useState(false);
   // Counter to track drag enter/leave events across all child elements
   // Prevents flickering when dragging over child elements within the component
@@ -105,11 +111,16 @@ export function FileUpload({
         allFiles.push(...Array.from(dataTransfer.files));
       }
 
+      const canUseImages =
+        selectedModel?.isCloud() && allFiles.some((file) => isImageFile(file.name))
+          ? (await queryClient.fetchQuery(modelCapabilitiesQuery(selectedModel.model)))
+              .capabilities.includes("vision")
+          : hasVisionCapability;
       // Use shared validation utility
       const { validFiles, errors } = await processFilesUtil(allFiles, {
         maxFileSize,
         allowedExtensions,
-        hasVisionCapability,
+        hasVisionCapability: canUseImages,
         selectedModel,
         customValidator: validateFile,
       });
@@ -121,6 +132,7 @@ export function FileUpload({
     },
     [
       readDirectory,
+      queryClient,
       selectedModel,
       hasVisionCapability,
       allowedExtensions,
@@ -224,7 +236,12 @@ export function FileUpload({
   return (
     <div
       className="relative"
-      onDragEnter={handleDragEnter}
+      onPointerDownCapture={onInteraction}
+      onKeyDownCapture={onInteraction}
+      onDragEnter={(event) => {
+        onInteraction?.();
+        handleDragEnter(event);
+      }}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import Logo from "@/components/Logo";
 import { ModelPicker } from "@/components/ModelPicker";
 import { WebSearchButton } from "@/components/WebSearchButton";
@@ -18,6 +19,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { useSelectedModel } from "@/hooks/useSelectedModel";
 import {
+  modelCapabilitiesQuery,
   useHasVisionCapability,
   useHasToolsCapability,
 } from "@/hooks/useModelCapabilities";
@@ -112,8 +114,9 @@ function ChatForm({
   const isStreaming = useIsStreaming(chatId);
   const cancelMessage = useCancelMessage();
   const isDownloading = isDownloadingModel;
+  const queryClient = useQueryClient();
   const { selectedModel } = useSelectedModel();
-  const hasVisionCapability = useHasVisionCapability(selectedModel?.model);
+  const hasVisionCapability = useHasVisionCapability(selectedModel?.model, !selectedModel?.isCloud());
   const { isAuthenticated, isLoading: isLoadingUser } = useUser();
   const [loginPromptFeature, setLoginPromptFeature] = useState<
     "webSearch" | "turbo" | null
@@ -152,7 +155,7 @@ function ChatForm({
   } = useSettings();
   const { cloudDisabled } = useCloudStatus();
 
-  const supportsWebSearch = useHasToolsCapability(selectedModel?.model);
+  const supportsWebSearch = useHasToolsCapability(selectedModel?.model, !selectedModel?.isCloud());
   // Use per-chat thinking level instead of global
   const thinkLevel: ThinkingLevel =
     settingsThinkLevel === "none" || !settingsThinkLevel
@@ -480,10 +483,17 @@ function ChatForm({
       return;
     }
 
+    const cloudCapabilities =
+      selectedModel?.isCloud() &&
+      (webSearchEnabled || message.attachments.some((file) => isImageFile(file.filename)))
+        ? (await queryClient.fetchQuery(modelCapabilitiesQuery(selectedModel.model))).capabilities
+        : undefined;
+    const canUseImages = cloudCapabilities?.includes("vision") ?? hasVisionCapability;
+
     // Prepare attachments for submission, excluding unsupported images
     const attachmentsToSend: FileAttachment[] = message.attachments
       .filter(
-        (att) => hasVisionCapability || !isImageFile(att.filename),
+        (att) => canUseImages || !isImageFile(att.filename),
       )
       .map((att) => ({
         filename: att.filename,
@@ -491,7 +501,8 @@ function ChatForm({
       }));
 
     const useWebSearch =
-      supportsWebSearch && webSearchEnabled && !cloudDisabled;
+      (cloudCapabilities?.includes("tools") ?? supportsWebSearch) &&
+      webSearchEnabled && !cloudDisabled;
     const useThink = modelSupportsThinkingLevels
       ? thinkLevel
       : supportsThinkToggling
@@ -664,9 +675,14 @@ function ChatForm({
           .filter(Boolean) as File[];
 
         if (files.length > 0) {
+          const canUseImages =
+            selectedModel?.isCloud() && files.some((file) => isImageFile(file.name))
+              ? (await queryClient.fetchQuery(modelCapabilitiesQuery(selectedModel.model)))
+                  .capabilities.includes("vision")
+              : hasVisionCapability;
           const { validFiles, errors } = await processFiles(files, {
             selectedModel,
-            hasVisionCapability,
+            hasVisionCapability: canUseImages,
           });
 
           // Send processed files and errors to the same handler as FileUpload

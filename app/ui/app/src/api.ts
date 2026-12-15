@@ -107,8 +107,17 @@ function uint8ArrayToBase64(uint8Array: Uint8Array): string {
   return btoa(binary);
 }
 
-export async function fetchUser(): Promise<User | null> {
-  const response = await fetch(`${API_BASE}/api/me`, {
+export async function requestUpdateCheck(): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/v1/update/check`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error("Could not request an update check.");
+  }
+}
+
+export async function fetchUser(verify = false): Promise<User | null> {
+  const response = await fetch(`${API_BASE}/api/me${verify ? "?verify=1" : ""}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -133,14 +142,9 @@ export async function fetchUser(): Promise<User | null> {
 }
 
 export async function fetchConnectUrl(): Promise<string> {
-  const response = await fetch(`${API_BASE}/api/me`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-  });
+  const response = await fetch(`${API_BASE}/api/v1/connect`);
 
-  if (response.status === 401) {
+  if (response.ok) {
     const data = await response.json();
     if (data.signin_url) {
       const connectUrl = new URL(data.signin_url);
@@ -585,11 +589,11 @@ export interface ModelRecommendationsResponse {
   recommendations: ModelRecommendation[];
 }
 
-export async function getModelRecommendations(): Promise<
-  ModelRecommendation[]
-> {
+export async function getModelRecommendations(
+  refresh = true,
+): Promise<ModelRecommendation[]> {
   const response = await fetch(
-    `${API_BASE}/api/experimental/model-recommendations`,
+    `${API_BASE}/api/experimental/model-recommendations${refresh ? "" : "?refresh=0"}`,
   );
   if (!response.ok) {
     throw new Error(

@@ -180,8 +180,6 @@ function OnboardingRoute() {
       }
     };
 
-    void checkConnection();
-    const pollingInterval = window.setInterval(checkConnection, 1000);
     const timeout = window.setTimeout(() => {
       const action = authenticationTimeoutAction(settled, checking);
       if (action === "ignore") return;
@@ -195,7 +193,6 @@ function OnboardingRoute() {
     window.addEventListener("focus", checkConnection);
     return () => {
       settled = true;
-      window.clearInterval(pollingInterval);
       window.clearTimeout(timeout);
       window.removeEventListener("focus", checkConnection);
     };

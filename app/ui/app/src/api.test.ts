@@ -153,13 +153,16 @@ describe("fetchConnectUrl", () => {
             signin_url:
               "https://ollama.com/connect?name=MacBook&key=public-key",
           }),
-          { status: 401 },
+          { status: 200 },
         ),
       ),
     );
 
     await expect(fetchConnectUrl()).resolves.toBe(
       "https://ollama.com/connect?name=MacBook&key=public-key&launch=true",
+    );
+    expect(fetch).toHaveBeenCalledWith(
+      expect.stringMatching(/\/api\/v1\/connect$/),
     );
   });
 });

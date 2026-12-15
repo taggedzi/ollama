@@ -192,7 +192,6 @@ func TestDownloadNewReleaseDoesNotUseRawETagAsPathComponent(t *testing.T) {
 
 // stopChecker cancels the background update checker and waits for its
 // goroutine to return. Tests must join it before returning: the goroutine
-// reads package-level knobs (UpdateCheckURLBase, UpdateCheckInterval, ...)
 // that the next test rewrites.
 func stopChecker(t *testing.T, cancel context.CancelFunc, done <-chan struct{}) {
 	t.Helper()
@@ -226,21 +225,15 @@ func TestBackgroundCheckerSkipsAlreadyStagedETagDownload(t *testing.T) {
 	oldInstaller := Installer
 	oldVerifyDownload := VerifyDownload
 	oldUpdateDownloaded := UpdateDownloaded
-	oldUpdateCheckInitialDelay := UpdateCheckInitialDelay
-	oldUpdateCheckInterval := UpdateCheckInterval
 	oldUpdateCheckURLBase := UpdateCheckURLBase
 	defer func() {
 		Installer = oldInstaller
 		VerifyDownload = oldVerifyDownload
 		UpdateDownloaded = oldUpdateDownloaded
-		UpdateCheckInitialDelay = oldUpdateCheckInitialDelay
-		UpdateCheckInterval = oldUpdateCheckInterval
 		UpdateCheckURLBase = oldUpdateCheckURLBase
 	}()
 	Installer = "OllamaSetup.exe"
 	UpdateDownloaded = false
-	UpdateCheckInitialDelay = time.Millisecond
-	UpdateCheckInterval = 5 * time.Millisecond
 
 	var verifyCount atomic.Int32
 	VerifyDownload = func() error {
@@ -311,6 +304,7 @@ func TestBackgroundCheckerSkipsAlreadyStagedETagDownload(t *testing.T) {
 	defer stopChecker(t, cancel, checkerDone)
 
 	for range 2 {
+		updater.TriggerImmediateCheck()
 		select {
 		case <-callbacks:
 		case <-time.After(5 * time.Second):
@@ -349,9 +343,6 @@ func TestBackgoundChecker(t *testing.T) {
 	UpdateStageDir = t.TempDir()
 	haveUpdate := false
 	verified := false
-	// Buffered + non-blocking send: the checker keeps calling cb every
-	// UpdateCheckInterval, and a blocking send would wedge its goroutine once
-	// the test stops receiving.
 	done := make(chan int, 1)
 	cb := func(ver string) error {
 		haveUpdate = true
@@ -364,8 +355,6 @@ func TestBackgoundChecker(t *testing.T) {
 	stallTimer := time.NewTimer(5 * time.Second)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	UpdateCheckInitialDelay = 5 * time.Millisecond
-	UpdateCheckInterval = 5 * time.Millisecond
 	VerifyDownload = func() error {
 		verified = true
 		return nil
@@ -405,6 +394,7 @@ func TestBackgoundChecker(t *testing.T) {
 	checkerDone := updater.startBackgroundUpdaterChecker(ctx, cb)
 	defer updater.waitDownloadIdle()
 	defer stopChecker(t, cancel, checkerDone)
+	updater.TriggerImmediateCheck()
 	select {
 	case <-stallTimer.C:
 		t.Fatal("stalled")
@@ -425,8 +415,6 @@ func TestAutoUpdateDisabledSkipsDownload(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	UpdateCheckInitialDelay = 5 * time.Millisecond
-	UpdateCheckInterval = 5 * time.Millisecond
 	VerifyDownload = func() error {
 		return nil
 	}
@@ -486,8 +474,6 @@ func TestAutoUpdateReenabledDownloadsUpdate(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	UpdateCheckInitialDelay = 5 * time.Millisecond
-	UpdateCheckInterval = 5 * time.Millisecond
 	VerifyDownload = func() error {
 		return nil
 	}
@@ -546,7 +532,9 @@ func TestAutoUpdateReenabledDownloadsUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait for the checker to pick it up and download
+	upd.TriggerImmediateCheck()
+
+	// Wait for the requested download
 	select {
 	case <-callbackCalled:
 		// Success: download happened and callback was called after re-enabling
@@ -630,16 +618,13 @@ func TestCancelOngoingDownload(t *testing.T) {
 	<-downloadDone
 }
 
-func TestTriggerImmediateCheck(t *testing.T) {
+func TestUpdateCheckerWaitsForRequest(t *testing.T) {
 	UpdateStageDir = t.TempDir()
 	checkCount := atomic.Int32{}
 	checkDone := make(chan struct{}, 10)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	// Set a very long interval so only TriggerImmediateCheck causes checks
-	UpdateCheckInitialDelay = 1 * time.Millisecond
-	UpdateCheckInterval = 1 * time.Hour
 	VerifyDownload = func() error {
 		return nil
 	}
@@ -661,6 +646,14 @@ func TestTriggerImmediateCheck(t *testing.T) {
 	updater := &Updater{Store: &store.Store{DBPath: filepath.Join(t.TempDir(), "test.db")}}
 	defer updater.Store.Close()
 
+	settings, err := updater.Store.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.AutoUpdateEnabled = true
+	if err := updater.Store.SetSettings(settings); err != nil {
+		t.Fatal(err)
+	}
 	cb := func(ver string) error {
 		return nil
 	}
@@ -669,27 +662,18 @@ func TestTriggerImmediateCheck(t *testing.T) {
 	defer updater.waitDownloadIdle()
 	defer stopChecker(t, cancel, checkerDone)
 
-	// Wait for the initial check that fires after the initial delay
 	select {
 	case <-checkDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("initial check did not happen")
+		t.Fatal("update request sent before an explicit trigger")
+	case <-time.After(50 * time.Millisecond):
 	}
-
-	initialCount := checkCount.Load()
-
-	// Trigger immediate check
 	updater.TriggerImmediateCheck()
-
-	// Wait for the triggered check
 	select {
 	case <-checkDone:
 	case <-time.After(2 * time.Second):
-		t.Fatal("triggered check did not happen")
+		t.Fatal("requested update check did not happen")
 	}
-
-	finalCount := checkCount.Load()
-	if finalCount <= initialCount {
-		t.Fatalf("TriggerImmediateCheck did not cause additional check: initial=%d, final=%d", initialCount, finalCount)
+	if got := checkCount.Load(); got != 1 {
+		t.Fatalf("update check count = %d, want 1", got)
 	}
 }
